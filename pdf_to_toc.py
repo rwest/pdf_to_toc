@@ -226,13 +226,7 @@ def create_word_toc(bookmarks: List[Tuple[int, str, int]], output_path: str,
             p.add_run('\t')
             page_run = p.add_run(str(page_num))
             page_run.font.size = Pt(style['font_size'])
-    
-    # Add metadata
-    doc.add_paragraph()
-    doc.add_paragraph()
-    footer = doc.add_paragraph()
-    footer.add_run("Generated from PDF bookmarks").italic = True
-    
+
     # Save the document
     try:
         doc.save(output_path)
@@ -316,7 +310,8 @@ def main():
     
     print("\nConversion complete!")
     print(
-        "You can now open '" + output_path + "' in Word to edit the table of contents."
+        "You can now open '" + output_path + "' in Word to edit the "
+        "table of contents."
     )
 
 
