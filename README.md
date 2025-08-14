@@ -149,6 +149,10 @@ Open an issue / PR with clear description. Keep dependencies minimal.
 
 Add a license (e.g., MIT, Apache-2.0) to clarify permitted use.
 
+## Authorship
+
+Initial implementation authored collaboratively by AI systems Claude (Opus 4.1) and ChatGPT-5, with conceptual guidance and review by Richard West.
+
 ## Disclaimer
 
 Test generated TOCs for accuracy before downstream distribution; bookmark data quality varies between PDFs.
