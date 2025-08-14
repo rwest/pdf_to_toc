@@ -13,9 +13,12 @@ from typing import List, Tuple, Optional
 import pypdf
 from docx import Document
 from docx.shared import Pt, Inches
-from docx.enum.text import WD_TAB_ALIGNMENT, WD_TAB_LEADER
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
+from docx.enum.text import (
+    WD_TAB_ALIGNMENT,
+    WD_TAB_LEADER,
+    WD_PARAGRAPH_ALIGNMENT,
+)
+"""PDF to Word TOC conversion utilities."""
 
 
 def extract_bookmarks(pdf_path: str) -> List[Tuple[int, str, int]]:
@@ -33,50 +36,122 @@ def extract_bookmarks(pdf_path: str) -> List[Tuple[int, str, int]]:
     try:
         with open(pdf_path, 'rb') as file:
             reader = pypdf.PdfReader(file)
-            
-            def process_bookmark(outline, level=0):
-                """Recursively process bookmark outline."""
-                for item in outline:
+
+            # Handle encrypted PDFs (try empty password auto-decrypt)
+            if getattr(reader, 'is_encrypted', False):
+                try:
+                    reader.decrypt("")  # type: ignore[attr-defined]
+                except Exception as dec_e:
+                    print(
+                        "Warning: Could not decrypt PDF (may still work if "
+                        f"outline accessible): {dec_e}"
+                    )
+
+            def process_bookmark(outline_list, level=0):
+                """Recursively process outline across library versions."""
+                try:
+                    # force list conversion to surface iteration errors early
+                    iterator = list(outline_list)
+                except Exception as iter_e:
+                    print(
+                        "Warning: Skipping unreadable outline segment at "
+                        f"level {level}: {iter_e}"
+                    )
+                    return
+
+                for item in iterator:
+                    # Nested list structure (older PyPDF2)
                     if isinstance(item, list):
-                        # Nested bookmarks
                         process_bookmark(item, level + 1)
-                    else:
-                        # Get the title and page number
-                        title = item.title
-                        
-                        # Get the page number (1-indexed for display)
-                        try:
-                            if hasattr(item, 'page'):
-                                # For newer pypdf versions
-                                page_num = reader.get_destination_page_number(item) + 1
-                            else:
-                                # For compatibility
-                                page_num = reader.get_destination_page_number(item) + 1
-                        except:
-                            # If we can't get page number, use 0
-                            page_num = 0
-                        
-                        bookmarks.append((level, title, page_num))
-                        
-                        # Process children if they exist
-                        if hasattr(item, 'children') and item.children:
-                            process_bookmark(item.children, level + 1)
-            
-            # Get the outline (bookmarks)
-            outline = reader.outline
-            if outline:
-                process_bookmark(outline)
+                        continue
+
+                    # Some versions wrap as Destination / Bookmark objects
+                    try:
+                        title = getattr(item, 'title', None) or str(item)
+                    except Exception:
+                        title = str(item)
+
+                    # Page number lookup
+                    page_num = 0
+                    try:
+                        # pypdf unified method name
+                        if hasattr(reader, 'get_destination_page_number'):
+                            # type: ignore[arg-type]
+                            pg = reader.get_destination_page_number(item)
+                            if isinstance(pg, int):
+                                page_num = pg + 1
+                        else:
+                            legacy_get = getattr(
+                                reader, 'getDestinationPageNumber', None
+                            )
+                            if callable(legacy_get):
+                                try:
+                                    pg = legacy_get(item)
+                                    if isinstance(pg, int):
+                                        page_num = pg + 1
+                                except Exception:
+                                    pass
+                    except Exception:
+                        page_num = 0  # fallback silently
+
+                    bookmarks.append((level, title, page_num))
+
+                    # Child handling (newer pypdf Bookmark objects)
+                    try:
+                        children = getattr(item, 'children', None)
+                        if children:
+                            process_bookmark(children, level + 1)
+                    except Exception:
+                        pass
+
+            # Retrieve outline robustly across versions
+            outline_candidates = []
+            # Prefer attributes/properties first
+            for attr_name in ("outline", "outlines"):
+                if hasattr(reader, attr_name):
+                    try:
+                        candidate = getattr(reader, attr_name)
+                        # If it's callable (method), call it
+                        if callable(candidate):
+                            candidate = candidate()
+                        outline_candidates.append(candidate)
+                    except Exception:
+                        continue
+
+            # Legacy method name
+            if hasattr(reader, 'getOutlines'):
+                try:
+                    outline_candidates.append(
+                        reader.getOutlines()  # type: ignore[attr-defined]
+                    )
+                except Exception:
+                    pass
+
+            outline_used = None
+            for oc in outline_candidates:
+                if oc:
+                    outline_used = oc
+                    break
+
+            if outline_used is None:
+                print(
+                    "Warning: No bookmarks found (empty or unsupported "
+                    "outline)."
+                )
             else:
-                print("Warning: No bookmarks found in the PDF file.")
-                
+                process_bookmark(outline_used)
+
     except Exception as e:
         print(f"Error reading PDF file: {e}")
+        # Offer a hint specific to the observed error
+        if "not iterable" in str(e):
+            print("Hint: outline may be a method; code supports both.")
         sys.exit(1)
     
     return bookmarks
 
 
-def create_word_toc(bookmarks: List[Tuple[int, str, int]], output_path: str, 
+def create_word_toc(bookmarks: List[Tuple[int, str, int]], output_path: str,
                     title: str = "Table of Contents"):
     """
     Create a Word document with a table of contents from bookmarks.
@@ -91,7 +166,7 @@ def create_word_toc(bookmarks: List[Tuple[int, str, int]], output_path: str,
     
     # Add title
     heading = doc.add_heading(title, level=1)
-    heading.alignment = 1  # Center alignment
+    heading.alignment = WD_PARAGRAPH_ALIGNMENT.CENTER
     
     # Add some space after the title
     doc.add_paragraph()
@@ -115,8 +190,9 @@ def create_word_toc(bookmarks: List[Tuple[int, str, int]], output_path: str,
         
         # Add tab stop for page numbers (right-aligned with dots)
         tab_stops = p.paragraph_format.tab_stops
-        tab_stop = tab_stops.add_tab_stop(Inches(6.5), WD_TAB_ALIGNMENT.RIGHT, 
-                                          WD_TAB_LEADER.DOTS)
+        tab_stops.add_tab_stop(
+            Inches(6.5), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
+        )
         
         # Add the text with formatting
         run = p.add_run(title)
@@ -145,7 +221,7 @@ def create_word_toc(bookmarks: List[Tuple[int, str, int]], output_path: str,
 
 
 def main():
-    """Main function to handle command-line arguments and run the conversion."""
+    """Run the CLI: parse args, extract bookmarks, build Word file."""
     parser = argparse.ArgumentParser(
         description="Extract PDF bookmarks and create a Word table of contents"
     )
@@ -203,14 +279,18 @@ def main():
         print("-" * 50)
         for level, title, page in bookmarks:
             indent = "  " * level
-            print(f"{indent}{title} {'.' * (40 - len(indent) - len(title))} {page}")
+            dots_len = 40 - len(indent) - len(title)
+            dots = '.' * max(dots_len, 2)
+            print(f"{indent}{title} {dots} {page}")
         print("-" * 50)
     
     # Create Word document
     create_word_toc(bookmarks, output_path, args.title)
     
-    print(f"\nConversion complete!")
-    print(f"You can now open '{output_path}' in Microsoft Word to edit the table of contents.")
+    print("\nConversion complete!")
+    print(
+        "You can now open '" + output_path + "' in Word to edit the table of contents."
+    )
 
 
 if __name__ == "__main__":
