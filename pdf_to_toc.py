@@ -9,7 +9,7 @@ and creates a Word document with an editable table of contents.
 import argparse
 import sys
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Any, Iterable
 import pypdf
 from docx import Document
 from docx.shared import Pt, Inches
@@ -21,7 +21,9 @@ from docx.enum.text import (
 """PDF to Word TOC conversion utilities."""
 
 
-def extract_bookmarks(pdf_path: str) -> List[Tuple[int, str, int]]:
+def extract_bookmarks(
+    pdf_path: str, verbose: bool = False
+) -> List[Tuple[int, str, int]]:
     """
     Extract bookmarks from a PDF file.
     
@@ -47,16 +49,17 @@ def extract_bookmarks(pdf_path: str) -> List[Tuple[int, str, int]]:
                         f"outline accessible): {dec_e}"
                     )
 
-            def process_bookmark(outline_list, level=0):
+            def process_bookmark(outline_list: Any, level: int = 0):
                 """Recursively process outline across library versions."""
                 try:
                     # force list conversion to surface iteration errors early
-                    iterator = list(outline_list)
+                    iterator = list(outline_list)  # type: ignore[arg-type]
                 except Exception as iter_e:
-                    print(
-                        "Warning: Skipping unreadable outline segment at "
-                        f"level {level}: {iter_e}"
-                    )
+                    if verbose:
+                        print(
+                            "Warning: Skipping unreadable outline segment at "
+                            f"level {level}: {iter_e}"
+                        )
                     return
 
                 for item in iterator:
@@ -100,9 +103,28 @@ def extract_bookmarks(pdf_path: str) -> List[Tuple[int, str, int]]:
                     try:
                         children = getattr(item, 'children', None)
                         if children:
-                            process_bookmark(children, level + 1)
-                    except Exception:
-                        pass
+                            # If it's a method, call it to get iterable
+                            if callable(children):
+                                try:
+                                    children_val = children()
+                                except Exception:
+                                    children_val = None
+                            else:
+                                children_val = children
+                            if isinstance(children_val, (list, tuple)):
+                                process_bookmark(children_val, level + 1)
+                            elif (
+                                isinstance(children_val, Iterable)
+                                and not isinstance(children_val, (str, bytes))
+                            ):
+                                process_bookmark(list(children_val), level + 1)
+                            # else: silently ignore non-iterable children
+                    except Exception as child_e:
+                        if verbose:
+                            print(
+                                "Warning: Could not process children at level "
+                                f"{level}: {child_e}"
+                            )
 
             # Retrieve outline robustly across versions
             outline_candidates = []
@@ -133,7 +155,7 @@ def extract_bookmarks(pdf_path: str) -> List[Tuple[int, str, int]]:
                     outline_used = oc
                     break
 
-            if outline_used is None:
+            if outline_used is None and verbose:
                 print(
                     "Warning: No bookmarks found (empty or unsupported "
                     "outline)."
@@ -144,7 +166,7 @@ def extract_bookmarks(pdf_path: str) -> List[Tuple[int, str, int]]:
     except Exception as e:
         print(f"Error reading PDF file: {e}")
         # Offer a hint specific to the observed error
-        if "not iterable" in str(e):
+        if "not iterable" in str(e) and verbose:
             print("Hint: outline may be a method; code supports both.")
         sys.exit(1)
     
@@ -244,6 +266,11 @@ def main():
         action="store_true",
         help="Display the bookmark structure in the console"
     )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Show diagnostic warnings while parsing bookmarks"
+    )
     
     args = parser.parse_args()
     
@@ -265,7 +292,7 @@ def main():
     print(f"Reading PDF file: {pdf_path}")
     
     # Extract bookmarks
-    bookmarks = extract_bookmarks(str(pdf_path))
+    bookmarks = extract_bookmarks(str(pdf_path), verbose=args.verbose)
     
     if not bookmarks:
         print("No bookmarks found in the PDF file.")
