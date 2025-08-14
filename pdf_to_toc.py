@@ -13,6 +13,10 @@ from typing import List, Tuple, Optional, Any, Iterable
 import pypdf
 from docx import Document
 from docx.shared import Pt, Inches
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.section import WD_SECTION
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.enum.text import (
     WD_TAB_ALIGNMENT,
     WD_TAB_LEADER,
@@ -190,42 +194,77 @@ def create_word_toc(bookmarks: List[Tuple[int, str, int]], output_path: str,
     heading = doc.add_heading(title, level=1)
     heading.alignment = WD_PARAGRAPH_ALIGNMENT.CENTER
     
-    # Add some space after the title
+    # Add some space after the title (single-column section still)
     doc.add_paragraph()
+
+    # Begin a new continuous section for the TOC content with two columns
+    two_col_section = doc.add_section(WD_SECTION.CONTINUOUS)
+    sectPr = two_col_section._sectPr  # low-level XML access
+    cols = sectPr.xpath('./w:cols')
+    if cols:
+        cols_el = cols[0]
+    else:
+        cols_el = OxmlElement('w:cols')
+        sectPr.append(cols_el)
+    cols_el.set(qn('w:num'), '2')  # two columns
     
-    # Configure styles for different levels
-    styles = {
+    # Configure named styles for TOC levels (using paragraph styles)
+    level_specs = {
         0: {'indent': 0, 'font_size': 12, 'bold': True},
         1: {'indent': 0.25, 'font_size': 11, 'bold': False},
         2: {'indent': 0.5, 'font_size': 10, 'bold': False},
         3: {'indent': 0.75, 'font_size': 10, 'bold': False},
         4: {'indent': 1.0, 'font_size': 10, 'bold': False},
     }
-    
-    for level, title, page_num in bookmarks:
-        # Create paragraph for TOC entry
-        p = doc.add_paragraph()
-        
-        # Apply indentation based on level
-        style = styles.get(level, styles[4])
-        p.paragraph_format.left_indent = Inches(style['indent'])
-        
-        # Add tab stop for page numbers (right-aligned with dots)
-        tab_stops = p.paragraph_format.tab_stops
-        tab_stops.add_tab_stop(
-            Inches(6.5), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
+
+    def ensure_style(level: int):
+        spec = level_specs.get(level, level_specs[4])
+        style_name = f"TOC Level {level}"
+        try:
+            style = doc.styles[style_name]
+        except KeyError:
+            style = doc.styles.add_style(
+                style_name, WD_STYLE_TYPE.PARAGRAPH
+            )
+        # Apply paragraph formatting (space after 0pt, left indent, tab stop)
+        pf = style.paragraph_format  # type: ignore[attr-defined]
+        pf.left_indent = Inches(spec['indent'])
+        pf.space_after = Pt(0)  # requested: space-after 0pt
+        # Add / reset tab stop (python-docx can't easily clear existing)
+        has_right_tab = any(
+            getattr(ts, 'alignment', None) == WD_TAB_ALIGNMENT.RIGHT
+            for ts in pf.tab_stops
         )
-        
-        # Add the text with formatting
-        run = p.add_run(title)
-        run.font.size = Pt(style['font_size'])
-        run.font.bold = style['bold']
-        
-        # Add tab and page number
+        if not has_right_tab:
+            pf.tab_stops.add_tab_stop(
+                Inches(3.25), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
+            )
+        # Font defaults
+        f = style.font  # type: ignore[attr-defined]
+        f.size = Pt(spec['font_size'])
+        f.bold = spec['bold']
+        return style_name
+
+    # Pre-create the styles for levels present
+    levels_present = {min(lvl_raw, 4) for lvl_raw, *_ in bookmarks}
+    for lvl_present in sorted(levels_present):
+        ensure_style(lvl_present)
+
+    for level, title, page_num in bookmarks:
+        style_name = ensure_style(min(level, 4))
+        p = doc.add_paragraph(style=style_name)
+        # Add text (style handles font)
+        p.add_run(title)
         if page_num > 0:
             p.add_run('\t')
-            page_run = p.add_run(str(page_num))
-            page_run.font.size = Pt(style['font_size'])
+            p.add_run(str(page_num))
+
+    # Set 1" margins for all sections (title section + TOC section)
+    for section in doc.sections:
+        section.top_margin = Inches(1)
+        section.bottom_margin = Inches(1)
+        section.left_margin = Inches(1)
+        section.right_margin = Inches(1)
 
     # Save the document
     try:
